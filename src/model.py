@@ -1,9 +1,21 @@
 import torch
 import torch.nn as nn
 
+from src.const import NUM_CLUSTERS
+
+
 class LSTMModel(nn.Module):
-    def __init__(self, input_size, hidden_size, future_feature_size, output_size, pred_length,
-                 num_layers=1, dropout=0.2, use_cluster_embedding=False, num_clusters=30, cluster_emb_size=8):
+    def __init__(self, 
+                 input_size, 
+                 hidden_size, 
+                 future_feature_size, 
+                 output_size, 
+                 pred_length,
+                 num_layers=1, 
+                 dropout=0.2, 
+                 use_cluster_embedding=False, 
+                 num_clusters=NUM_CLUSTERS,
+                 cluster_emb_size=8):
         super(LSTMModel, self).__init__()
         self.hidden_size = hidden_size
         self.num_layers = num_layers
@@ -68,9 +80,9 @@ class ExponentialWeightedMSELoss(nn.Module):
     def __init__(self, base_weight=1.0, scale=0.05):
         super().__init__()
         self.base_weight = base_weight  # Weight at y_true=0
-        self.scale = scale            # Controls exponential steepness
+        self.scale = scale
 
     def forward(self, y_pred, y_true):
         squared_errors = (y_pred - y_true) ** 2
-        weights = self.base_weight * torch.exp(self.scale * y_true)  # Exponential scaling
+        weights = self.base_weight * torch.exp(self.scale * y_true)
         return torch.mean(weights * squared_errors)

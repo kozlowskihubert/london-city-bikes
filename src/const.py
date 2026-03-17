@@ -7,18 +7,20 @@ REDUCE_DATASET_RATIO = 0.2 #0.02
 INTERVAL_MINUTES = 30
 MIN_YEAR = 2016
 MAX_YEAR = 2023
-DATSET_COLUMNS = ["Starts", 
-                  "Ends", 
-                  "DayOfWeek", 
-                  "HourOfDay", 
-                  "Month", 
-                  "DayOfYear", 
-                  "IsPeak",
-                  "temperature_2m (°C)", 
-                  "precipitation (mm)", 
-                  "rain (mm)", 
-                  "wind_speed_10m (km/h)", 
-                  "Holiday"]
+NUM_CLUSTERS = 30
+
+DATSET_COLUMNS = [ 'starts',
+                    'ends',
+                    'day_of_week',
+                    'hour_of_day',
+                    'month',
+                    'day_of_year',
+                    'is_peak',
+                    'temperature',
+                    'precipitation',
+                    'rain',
+                    'wind_speed',
+                    'holiday']
 
 # FEATURES CONSTANTS
 WEEKDAY_MORNING_RUSH = (7, 10)
@@ -41,14 +43,12 @@ DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 DROPOUT = 0
 LEARNING_RATE = 0.0001
 
-
-
-# # Hyperparameters
-# FUTURE_FEATURE_SIZE = 10
-# HIDDEN_SIZE = 128
-# OUTPUT_SIZE = 2 * PRED_LENGTH
-# NUM_LAYERS = 1
-# NUM_EPOCHS = 5
-# DROPOUT = 0
-# LEARNING_RATE = 0.0001
-# USE_CLUSTER_EMBEDDING = True
+# POSTGRES CONSTANTS
+POSTGRES_AGGREGATED_TABLE = "aggregatedrides"
+POSTGRES_PARAMS = {
+    "host": "localhost",
+    "port": 5432,
+    "database": "postgres",
+    "user": "postgres",
+    "password": "postgres"
+}

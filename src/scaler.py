@@ -4,8 +4,9 @@ import pickle
 from sklearn.preprocessing import MinMaxScaler
 import polars as pl
 
-from src.paths import SCALER_DIR, AGGREGATED_RIDES_DATA_PATH
+from src.paths import SCALER_DIR
 from src.const import DATSET_COLUMNS
+from src.database import load_data_from_postgres
 
 class ScalerManager:
     """Handles creation and caching of MinMaxScalers for each cluster"""
@@ -20,7 +21,6 @@ class ScalerManager:
         """Retrieves a cached scaler or loads from disk"""
         if cluster in self.scalers:
             return self.scalers[cluster]
-
         scaler_path = os.path.join(self.scaler_dir, f"{cluster}{self.scaler_filename_suffix}")
         if os.path.exists(scaler_path):
             with open(scaler_path, 'rb') as f:
@@ -31,12 +31,11 @@ class ScalerManager:
 
     def create_scaler(self, df: pl.DataFrame, cluster: str) -> None:
         """Creates and saves a scaler for a specific cluster"""
-        cluster_data = df.filter(pl.col("Cluster") == cluster).select(DATSET_COLUMNS).to_numpy()
+        cluster_data = df.filter(pl.col("cluster") == cluster).select(DATSET_COLUMNS).to_numpy()
         
         scaler = MinMaxScaler()
         scaler.fit(cluster_data)
 
-        # Save to cache and disk
         self.scalers[cluster] = scaler
         scaler_path = os.path.join(self.scaler_dir, f"{cluster}{self.scaler_filename_suffix}")
         with open(scaler_path, 'wb') as f:
@@ -44,9 +43,9 @@ class ScalerManager:
 
     def create_all_scalers(self, df: pl.DataFrame) -> None:
         """Creates scalers for all clusters in the DataFrame"""
-        clusters = df["Cluster"].unique().to_list()
+        clusters = df["cluster"].unique().to_list()
         for cluster in clusters:
-            self.create_scaler(df, cluster)
+            self.create_scaler(df, int(cluster))
 
     def get_all_scalers(self) -> Dict[int, MinMaxScaler]:
         """
@@ -65,10 +64,6 @@ class ScalerManager:
         return scalers
 
 if __name__ == "__main__":
-    df = pl.read_csv(AGGREGATED_RIDES_DATA_PATH)
-    
+    df = load_data_from_postgres(split='train')
     scaler_manager = ScalerManager()
     scaler_manager.create_all_scalers(df)
-    
-    cluster = 0 
-    scaler = scaler_manager.get_scaler(cluster)

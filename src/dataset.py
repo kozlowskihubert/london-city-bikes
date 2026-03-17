@@ -1,31 +1,36 @@
-from typing import Optional, Iterable
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
 import polars as pl
 import torch
 from torch.utils.data import Dataset, DataLoader
-from src.scaler import ScalerManager
+
 from src.const import (
     SEQ_LENGTH,
     PRED_LENGTH,
-    TRAIN_RATIO,
     REDUCE_DATASET_RATIO,
     BATCH_SIZE,
     DATSET_COLUMNS,
 )
-from src.paths import AGGREGATED_RIDES_DATA_PATH
+from src.scaler import ScalerManager
+from src.database import load_data_from_postgres
 
 class TimeSeriesDataset(Dataset):
-    def __init__(self, 
-                 data, 
-                 scalers, 
-                 reduce_dataset_ratio=REDUCE_DATASET_RATIO):
-        self.data = data
-        self.scalers = scalers
-        self.seq_length = SEQ_LENGTH
-        self.pred_length = PRED_LENGTH
-        self.reduce_dataset_ratio = reduce_dataset_ratio 
-        self.samples = self._prepare_samples()
-    def _prepare_samples(self):
-        all_samples = []
+    def __init__(
+        self, 
+        data, 
+        scalers, 
+        reduce_dataset_ratio=REDUCE_DATASET_RATIO
+    ) -> None:
+        self.data: Dict[int, pl.DataFrame] = data
+        self.scalers: Dict[int, Any] = scalers
+        self.seq_length: int = SEQ_LENGTH
+        self.pred_length: int = PRED_LENGTH
+        self.reduce_dataset_ratio: float = reduce_dataset_ratio
+        self.samples: List[Tuple[int, Any, int]] = self._prepare_samples()
+
+    def _prepare_samples(self) -> List[Tuple[int, Any, int]]:
+        all_samples: List[Tuple[int, Any, int]] = []
+
         for cluster, df in self.data.items():
             #TODO Try to filter out these columns earlier
             cluster_data = df.select(
@@ -44,10 +49,10 @@ class TimeSeriesDataset(Dataset):
 
         return all_samples
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.samples)
 
-    def __getitem__(self, idx):
+    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         cluster_id, cluster_data, i = self.samples[idx]
 
         x = cluster_data[i:i + self.seq_length]
@@ -60,10 +65,12 @@ class TimeSeriesDataset(Dataset):
             torch.tensor(y, dtype=torch.float32),
             torch.tensor(cluster_id, dtype=torch.long)
         )
-    
-def filter_years(df_all: pl.DataFrame, 
-                 years: list[int]
-    ) -> pl.DataFrame:
+
+def filter_years(
+    df_all: pl.DataFrame, 
+    years: Iterable[int]
+) -> pl.DataFrame:
+    # TODO konwersja do datetime powinna być zrobiona wcześniej
     df_all = df_all.with_columns(
         pl.col("Interval").str.to_datetime().alias("Interval")
     )
@@ -72,50 +79,49 @@ def filter_years(df_all: pl.DataFrame,
         (pl.col("Interval").dt.year() <= max(years))
     )
 
-def exclude_clusters(df_all: pl.DataFrame,
-                     exclude_clusters: Iterable[int]
-    ) -> pl.DataFrame:
+def exclude_clusters(
+    df_all: pl.DataFrame,
+    exclude_clusters: Iterable[int]
+) -> pl.DataFrame:
     exclude_set = set(exclude_clusters)
     return df_all.filter(
         ~pl.col("Cluster").is_in(exclude_set)
     )
 
-def split_train_val(data_by_cluster: dict, 
-                    train_ratio: float = 0.8):
-    train_data = {}
-    val_data = {}
-    
-    for cluster, df in data_by_cluster.items():
-        n_rows = df.height
-        train_end = int(n_rows * train_ratio)
-        
-        train_data[cluster] = df[:train_end]
-        val_data[cluster] = df[train_end:]
-        
-    return train_data, val_data
+def group_by_cluster(df: pl.DataFrame) -> dict[int, pl.DataFrame]:
 
-def get_dataloaders(exclude_clusters: Optional[Iterable[int]]=None,
-                    years: Optional[Iterable[int]]=None,
-                    batch_size=BATCH_SIZE
-    ):
-    df_all = pl.scan_csv(AGGREGATED_RIDES_DATA_PATH).collect()
+    clusters = df.select("cluster").unique().to_series().to_list()
 
-    if years is not None:
-        df_all = filter_years(df_all, years)
+    data_by_cluster = {
+        cluster: df.filter(pl.col("cluster") == cluster)
+        for cluster in clusters
+    }
+    return data_by_cluster
 
-    if exclude_clusters is not None:
-        df_all = exclude_clusters(df_all, exclude_clusters)
-    
+def get_dataloader(
+    split: str,
+    exclude_clusters: Optional[Iterable[int]] = None,
+    years: Optional[Iterable[int]] = None,
+    batch_size=BATCH_SIZE
+):
+
+    df_all = load_data_from_postgres(
+        split=split,
+        years=years,
+        exclude_clusters=exclude_clusters
+    )
+
     scalers = ScalerManager().get_all_scalers()
-    clusters = set(sorted(df_all.select("Cluster").unique()["Cluster"].to_list()))
-    
-    data_by_cluster = {cluster: df_all.filter(pl.col("Cluster") == cluster) for cluster in clusters}
-    train_data, val_data = split_train_val(data_by_cluster, TRAIN_RATIO)
 
-    train_dataset = TimeSeriesDataset(train_data, scalers)
-    val_dataset = TimeSeriesDataset(val_data, scalers)
+    data_by_cluster = group_by_cluster(df_all)
 
-    train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=1)
-    val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=1)
+    dataset = TimeSeriesDataset(data_by_cluster, scalers)
 
-    return train_loader, val_loader, clusters
+    loader = DataLoader(
+        dataset,
+        batch_size=batch_size,
+        shuffle=(split == "train"),
+        num_workers=1
+    )
+
+    return loader

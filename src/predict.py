@@ -1,10 +1,10 @@
 import numpy as np
 import torch
-from typing import Dict, Optional, Tuple
+from typing import Dict, Tuple
 from src.scaler import ScalerManager
 
-DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-PRED_LENGTH = 48
+from src.const import DEVICE, PRED_LENGTH
+
 
 def predict(model, dataloader, extract_metadata=True, use_cluster_embedding=True):
     model.eval()
