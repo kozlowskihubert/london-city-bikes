@@ -1,127 +1,107 @@
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+import numpy as np
 import polars as pl
 import torch
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import DataLoader, Dataset
 
 from src.const import (
-    SEQ_LENGTH,
+    BATCH_SIZE,
+    DATASET_COLUMNS,
     PRED_LENGTH,
     REDUCE_DATASET_RATIO,
-    BATCH_SIZE,
-    DATSET_COLUMNS,
+    SEQ_LENGTH,
 )
-from src.scaler import ScalerManager
 from src.database import load_data_from_postgres
+from src.scaler import ScalerManager
+
+Batch = Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
+
 
 class TimeSeriesDataset(Dataset):
-    def __init__(
-        self, 
-        data, 
-        scalers, 
-        reduce_dataset_ratio=REDUCE_DATASET_RATIO
-    ) -> None:
-        self.data: Dict[int, pl.DataFrame] = data
-        self.scalers: Dict[int, Any] = scalers
-        self.seq_length: int = SEQ_LENGTH
-        self.pred_length: int = PRED_LENGTH
-        self.reduce_dataset_ratio: float = reduce_dataset_ratio
-        self.samples: List[Tuple[int, Any, int]] = self._prepare_samples()
+    """Sliding-window samples per cluster: (history, future features, targets, cluster id)."""
 
-    def _prepare_samples(self) -> List[Tuple[int, Any, int]]:
-        all_samples: List[Tuple[int, Any, int]] = []
+    def __init__(
+        self,
+        data: Dict[int, pl.DataFrame],
+        scalers: Dict[int, Any],
+        reduce_dataset_ratio: float = REDUCE_DATASET_RATIO,
+    ) -> None:
+        self.data = data
+        self.scalers = scalers
+        self.seq_length = SEQ_LENGTH
+        self.pred_length = PRED_LENGTH
+        self.reduce_dataset_ratio = reduce_dataset_ratio
+        self.samples: List[Tuple[int, np.ndarray, int]] = self._prepare_samples()
+
+    def _prepare_samples(self) -> List[Tuple[int, np.ndarray, int]]:
+        all_samples = []
 
         for cluster, df in self.data.items():
-            #TODO Try to filter out these columns earlier
-            cluster_data = df.select(
-                DATSET_COLUMNS
-            ).to_numpy()
-            scaler = self.scalers[cluster]
-            cluster_data = scaler.transform(cluster_data)
+            cluster_data = self.scalers[cluster].transform(df.select(DATASET_COLUMNS).to_numpy())
             total_sequences = len(cluster_data) - self.seq_length - self.pred_length + 1
-            dataset_size = int(total_sequences)
+            num_samples = int(total_sequences * self.reduce_dataset_ratio)
 
-            start_idx = 0
-            end_idx = int(dataset_size * self.reduce_dataset_ratio)
-            
-            for idx in range(start_idx, end_idx):
-                all_samples.append((cluster, cluster_data, idx))
+            all_samples.extend((cluster, cluster_data, idx) for idx in range(num_samples))
 
         return all_samples
 
     def __len__(self) -> int:
         return len(self.samples)
 
-    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    def __getitem__(self, idx: int) -> Batch:
         cluster_id, cluster_data, i = self.samples[idx]
+        future_slice = slice(i + self.seq_length, i + self.seq_length + self.pred_length)
 
         x = cluster_data[i:i + self.seq_length]
-        future_feature = cluster_data[i + self.seq_length:i + self.seq_length + self.pred_length, 2:]
-        y = cluster_data[i + self.seq_length:i + self.seq_length + self.pred_length, :2]
+        future_feature = cluster_data[future_slice, 2:]
+        y = cluster_data[future_slice, :2]
 
         return (
             torch.tensor(x, dtype=torch.float32),
             torch.tensor(future_feature, dtype=torch.float32),
             torch.tensor(y, dtype=torch.float32),
-            torch.tensor(cluster_id, dtype=torch.long)
+            torch.tensor(cluster_id, dtype=torch.long),
         )
 
-def filter_years(
-    df_all: pl.DataFrame, 
-    years: Iterable[int]
-) -> pl.DataFrame:
-    # TODO konwersja do datetime powinna być zrobiona wcześniej
-    df_all = df_all.with_columns(
-        pl.col("Interval").str.to_datetime().alias("Interval")
-    )
-    return df_all.filter(
-        (pl.col("Interval").dt.year() >= min(years)) & 
-        (pl.col("Interval").dt.year() <= max(years))
-    )
 
-def exclude_clusters(
-    df_all: pl.DataFrame,
-    exclude_clusters: Iterable[int]
-) -> pl.DataFrame:
-    exclude_set = set(exclude_clusters)
-    return df_all.filter(
-        ~pl.col("Cluster").is_in(exclude_set)
-    )
+def batch_to_device(batch: Batch, device: torch.device) -> Batch:
+    """Move (x, future, y, cluster_id) batch to the target device."""
+    return tuple(tensor.to(device) for tensor in batch)
 
-def group_by_cluster(df: pl.DataFrame) -> dict[int, pl.DataFrame]:
 
-    clusters = df.select("cluster").unique().to_series().to_list()
-
-    data_by_cluster = {
-        cluster: df.filter(pl.col("cluster") == cluster)
-        for cluster in clusters
+def group_by_cluster(df: pl.DataFrame) -> Dict[int, pl.DataFrame]:
+    return {
+        cluster: cluster_df
+        for (cluster,), cluster_df in df.partition_by("cluster", as_dict=True, maintain_order=True).items()
     }
-    return data_by_cluster
+
+
+def get_dataset(
+    period: Sequence[str],
+    exclude_clusters: Optional[Iterable[int]] = None,
+    reduce_dataset_ratio: float = REDUCE_DATASET_RATIO,
+) -> TimeSeriesDataset:
+    """Dataset of one split period [start, end). Windows never cross the period's boundaries."""
+    df = load_data_from_postgres(period=period, exclude_clusters=exclude_clusters)
+    if df.is_empty():
+        raise ValueError(f"No rows in period {list(period)}; check the split dates against the loaded data.")
+    scalers = ScalerManager().get_all_scalers()
+    return TimeSeriesDataset(group_by_cluster(df), scalers, reduce_dataset_ratio)
+
 
 def get_dataloader(
-    split: str,
+    period: Sequence[str],
     exclude_clusters: Optional[Iterable[int]] = None,
-    years: Optional[Iterable[int]] = None,
-    batch_size=BATCH_SIZE
-):
-
-    df_all = load_data_from_postgres(
-        split=split,
-        years=years,
-        exclude_clusters=exclude_clusters
-    )
-
-    scalers = ScalerManager().get_all_scalers()
-
-    data_by_cluster = group_by_cluster(df_all)
-
-    dataset = TimeSeriesDataset(data_by_cluster, scalers)
-
-    loader = DataLoader(
+    batch_size: int = BATCH_SIZE,
+    reduce_dataset_ratio: float = REDUCE_DATASET_RATIO,
+    num_workers: int = 0,
+    shuffle: bool = False,
+) -> DataLoader:
+    dataset = get_dataset(period, exclude_clusters, reduce_dataset_ratio)
+    return DataLoader(
         dataset,
         batch_size=batch_size,
-        shuffle=(split == "train"),
-        num_workers=1
+        shuffle=shuffle,
+        num_workers=num_workers,
     )
-
-    return loader

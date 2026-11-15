@@ -1,171 +1,188 @@
+import copy
+import logging
+from typing import Any, Dict, Optional, Tuple
+
 import matplotlib.pyplot as plt
 import numpy as np
+import optuna
 import torch
+import torch.nn.functional as F
 from sklearn.metrics import r2_score
-from src.mlflow_logging import log_training_metrics
+from torch.utils.data import DataLoader
+from tqdm.auto import tqdm
 
-DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+from src.const import DEVICE, PATIENCE
+from src.dataset import batch_to_device
+from src.mlflow_logging import log_metrics
 
-def train_model(train_dataloader, val_dataloader, model, criterion, optimizer, num_epochs=10, use_cluster_embedding=True, patience=5):
-    train_losses = []
-    val_losses = []
-    train_maes = []
-    val_maes = []
+logger = logging.getLogger(__name__)
 
-    best_val_loss = float('inf')
+
+def run_epoch(
+    model: torch.nn.Module,
+    dataloader: DataLoader,
+    criterion: torch.nn.Module,
+    optimizer: Optional[torch.optim.Optimizer] = None,
+    progress_desc: Optional[str] = None,
+) -> Dict[str, float]:
+    """One pass over the dataloader. Trains when an optimizer is given, otherwise evaluates.
+
+    Pass `progress_desc` to show a per-batch progress bar (removed once the epoch finishes).
+    """
+    training = optimizer is not None
+    model.train(training)
+
+    total_loss = total_mae = 0.0
+    outputs_all, targets_all = [], []
+
+    batches = dataloader
+    if progress_desc is not None:
+        batches = tqdm(dataloader, desc=progress_desc, leave=False, mininterval=1.0)
+
+    with torch.set_grad_enabled(training):
+        for batch in batches:
+            x, future, y, cluster_id = batch_to_device(batch, DEVICE)
+            y = y.reshape(y.size(0), -1)
+
+            outputs = model(x, future, cluster_id)
+            loss = criterion(outputs, y)
+
+            if training:
+                optimizer.zero_grad()
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+                optimizer.step()
+            else:
+                outputs_all.append(outputs.cpu().numpy())
+                targets_all.append(y.cpu().numpy())
+
+            total_loss += loss.item()
+            total_mae += F.l1_loss(outputs, y).item()
+
+    results = {"loss": total_loss / len(dataloader), "mae": total_mae / len(dataloader)}
+    if not training:
+        results["r2"] = r2_score(np.concatenate(targets_all), np.concatenate(outputs_all))
+    return results
+
+
+def train_model(
+    train_dataloader: DataLoader,
+    val_dataloader: DataLoader,
+    model: torch.nn.Module,
+    criterion: torch.nn.Module,
+    optimizer: torch.optim.Optimizer,
+    num_epochs: int = 10,
+    patience: Optional[int] = PATIENCE,
+    log_to_mlflow: bool = True,
+    trial: Optional[optuna.Trial] = None,
+    show_progress: bool = False,
+) -> Tuple[torch.nn.Module, Dict[str, Any]]:
+    """Train with early stopping; returns the model with the best validation weights and a checkpoint dict.
+
+    With an Optuna `trial`, the validation loss is reported after every epoch (visible live in
+    optuna-dashboard) and `optuna.TrialPruned` is raised when the study's pruner stops the trial.
+    """
+    history = {"train_loss": [], "train_mae": [], "val_loss": [], "val_mae": [], "val_r2": []}
+
+    best_val_loss = float("inf")
     best_model_weights = None
     best_epoch = 0
     epochs_no_improve = 0
 
     for epoch in range(num_epochs):
-        model.train()
-        epoch_loss = 0
-        epoch_mae = 0
-
-        for batch in train_dataloader:
-            if use_cluster_embedding:
-                batch_X, batch_future, batch_y, cluster_id = batch
-                cluster_id = cluster_id.to(DEVICE)
-            else:
-                batch_X, batch_future, batch_y = batch
-                cluster_id = None
-
-            batch_X = batch_X.to(DEVICE)
-            batch_future = batch_future.to(DEVICE)
-            batch_y = batch_y.to(DEVICE)
-
-            outputs = model(batch_X, batch_future, cluster_id)
-            loss = criterion(outputs, batch_y.view(batch_y.size(0), -1))
-            mae = torch.nn.functional.l1_loss(outputs, batch_y.view(batch_y.size(0), -1), reduction='mean')
-
-            optimizer.zero_grad()
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-            optimizer.step()
-
-            epoch_loss += loss.item()
-            epoch_mae += mae.item()
-
-        epoch_loss /= len(train_dataloader)
-        epoch_mae /= len(train_dataloader)
-        train_losses.append(epoch_loss)
-        train_maes.append(epoch_mae)
-
-        model.eval()
-        val_loss = 0
-        val_mae = 0
-        val_outputs_all = []
-        val_targets_all = []
-
-        with torch.no_grad():
-            for batch in val_dataloader:
-                if use_cluster_embedding:
-                    batch_X, batch_future, batch_y, cluster_id = batch
-                    cluster_id = cluster_id.to(DEVICE)
-                else:
-                    batch_X, batch_future, batch_y = batch
-                    cluster_id = None
-
-                batch_X = batch_X.to(DEVICE)
-                batch_future = batch_future.to(DEVICE)
-                batch_y = batch_y.to(DEVICE)
-
-                outputs = model(batch_X, batch_future, cluster_id)
-                loss = criterion(outputs, batch_y.view(batch_y.size(0), -1))
-                mae = torch.nn.functional.l1_loss(outputs, batch_y.view(batch_y.size(0), -1), reduction='mean')
-
-                val_loss += loss.item()
-                val_mae += mae.item()
-                
-                val_outputs_all.append(outputs.cpu().numpy())
-                val_targets_all.append(batch_y.view(batch_y.size(0), -1).cpu().numpy())
-
-        val_loss /= len(val_dataloader)
-        val_mae /= len(val_dataloader)
-        val_losses.append(val_loss)
-        val_maes.append(val_mae)
-
-        val_outputs_concat = np.concatenate(val_outputs_all, axis=0)
-        val_targets_concat = np.concatenate(val_targets_all, axis=0)
-        val_r2 = r2_score(val_targets_concat, val_outputs_concat)
-
-        print(f'Epoch [{epoch+1}/{num_epochs}] - Train Loss: {epoch_loss:.4f}, Train MAE: {epoch_mae:.4f}, Val Loss: {val_loss:.4f}, Val MAE: {val_mae:.4f}')
+        prefix = f"Epoch {epoch + 1}/{num_epochs}"
+        train_results = run_epoch(
+            model, train_dataloader, criterion, optimizer,
+            progress_desc=f"{prefix} train" if show_progress else None,
+        )
+        val_results = run_epoch(
+            model, val_dataloader, criterion,
+            progress_desc=f"{prefix} val" if show_progress else None,
+        )
 
         epoch_metrics = {
-            "train_loss": epoch_loss,
-            "train_mae": epoch_mae,
-            "val_loss": val_loss,
-            "val_mae": val_mae,
-            "val_r2": val_r2,
+            "train_loss": train_results["loss"],
+            "train_mae": train_results["mae"],
+            "val_loss": val_results["loss"],
+            "val_mae": val_results["mae"],
+            "val_r2": val_results["r2"],
         }
+        for name, value in epoch_metrics.items():
+            history[name].append(value)
 
-        log_training_metrics(epoch_metrics, epoch)
+        logger.info(
+            "Epoch [%d/%d] - Train Loss: %.4f, Train MAE: %.4f, Val Loss: %.4f, Val MAE: %.4f",
+            epoch + 1, num_epochs, *(epoch_metrics[k] for k in ("train_loss", "train_mae", "val_loss", "val_mae")),
+        )
+        if log_to_mlflow:
+            log_metrics(epoch_metrics, step=epoch)
 
-        if val_loss < best_val_loss:
-            best_val_loss = val_loss
-            best_model_weights = model.state_dict().copy()
+        if val_results["loss"] < best_val_loss:
+            best_val_loss = val_results["loss"]
+            best_model_weights = copy.deepcopy(model.state_dict())
             best_epoch = epoch
             epochs_no_improve = 0
         else:
             epochs_no_improve += 1
-            
+
+        if trial is not None:
+            trial.report(val_results["loss"], step=epoch)
+            if trial.should_prune():
+                logger.info("Trial %d pruned at epoch %d (val loss %.4f)", trial.number, epoch + 1, val_results["loss"])
+                raise optuna.TrialPruned()
+
         if patience and epochs_no_improve >= patience:
-            print(f'Early stopping triggered after {epoch+1} epochs')
+            logger.info("Early stopping triggered after %d epochs", epoch + 1)
             break
-    
+
     if best_model_weights is not None:
         model.load_state_dict(best_model_weights)
-        print(f'Best model from epoch {best_epoch+1} with val loss: {best_val_loss:.4f}')
-    
+        logger.info("Best model from epoch %d with val loss: %.4f", best_epoch + 1, best_val_loss)
+
     checkpoint = {
-        'epoch': epoch,
-        'model_state_dict': model.state_dict(),
-        'optimizer_state_dict': optimizer.state_dict(),
-        'train_losses': train_losses,
-        'val_losses': val_losses,
-        'best_val_loss': best_val_loss,
+        "epoch": epoch,
+        "best_epoch": best_epoch,
+        "model_state_dict": model.state_dict(),
+        "optimizer_state_dict": optimizer.state_dict(),
+        "history": history,
+        "best_val_loss": best_val_loss,
     }
-
-    plot_losses(train_losses, val_losses, train_maes, val_maes)
-
     return model, checkpoint
 
 
-def plot_losses(train_losses, val_losses, train_maes, val_maes):
-    # Plot training & validation loss
-    plt.figure(figsize=(10, 5))
-    plt.plot(train_losses, label="Train Loss")
-    plt.plot(val_losses, label="Validation Loss")
-    plt.xlabel("Epoch")
-    plt.ylabel("Loss")
-    plt.title("Training and Validation Loss")
-    plt.legend()
-    plt.show()
-    
-    # Plot training & validation MAE
-    plt.figure(figsize=(10, 5))
-    plt.plot(train_maes, label="Train MAE")
-    plt.plot(val_maes, label="Validation MAE")
-    plt.xlabel("Epoch")
-    plt.ylabel("MAE")
-    plt.title("Training and Validation MAE")
-    plt.legend()
-    plt.show()
+def load_checkpoint_and_resume_training(
+    checkpoint_path,
+    model: torch.nn.Module,
+    criterion: torch.nn.Module,
+    optimizer: torch.optim.Optimizer,
+    train_dataloader: DataLoader,
+    val_dataloader: DataLoader,
+    additional_epochs: int,
+    patience: Optional[int] = PATIENCE,
+) -> Tuple[torch.nn.Module, Dict[str, Any]]:
+    checkpoint = torch.load(checkpoint_path, map_location=DEVICE)
+    model.load_state_dict(checkpoint["model_state_dict"])
+    optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
 
-
-def load_checkpoint_and_resume_training(checkpoint_path, model, criterion, optimizer, train_dataloader, val_dataloader, additional_epochs):
-    checkpoint = torch.load(checkpoint_path)
-    model.load_state_dict(checkpoint['model_state_dict'])
-    optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
-        
-    model, checkpoint = train_model(
+    return train_model(
         train_dataloader=train_dataloader,
         val_dataloader=val_dataloader,
         model=model,
         criterion=criterion,
         optimizer=optimizer,
         num_epochs=additional_epochs,
-        use_cluster_embedding=True,
+        patience=patience,
     )
-    
-    return model, checkpoint
+
+
+def plot_losses(history: Dict[str, list]) -> None:
+    """Plot training curves from checkpoint["history"] (call from a notebook)."""
+    _, axes = plt.subplots(1, 2, figsize=(14, 5))
+    for ax, metric, label in zip(axes, ("loss", "mae"), ("Loss", "MAE")):
+        ax.plot(history[f"train_{metric}"], label=f"Train {label}")
+        ax.plot(history[f"val_{metric}"], label=f"Validation {label}")
+        ax.set_xlabel("Epoch")
+        ax.set_ylabel(label)
+        ax.set_title(f"Training and Validation {label}")
+        ax.legend()
+    plt.show()

@@ -1,0 +1,15 @@
+# Runtime dependencies. Install PyTorch matching your CUDA version first, see https://pytorch.org/get-started/locally/
+torch>=2.2
+numpy
+polars>=1.20
+scikit-learn
+matplotlib
+mlflow>=2.21
+optuna>=4.0
+tqdm
+psycopg2-binary>=2.9
+python-dotenv
+pyyaml
+requests
+beautifulsoup4
+lxml

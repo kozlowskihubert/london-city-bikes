@@ -36,6 +36,43 @@ Weather data comes from [Open-meteo](https://open-meteo.com/).
 
 ---
 
+## Getting Started
+
+```bash
+# 1. Environment (Python 3.9+, install PyTorch for your CUDA version first)
+pip install -r requirements-dev.txt
+pip install -e . --no-deps
+
+# 2. Database (TimescaleDB / PostgreSQL)
+docker run -d --name timescaledb -p 5432:5432 -e POSTGRES_PASSWORD=postgres timescale/timescaledb:latest-pg15
+psql -h localhost -U postgres -f sql/001_schema.sql
+cp .env.example .env   # adjust credentials if needed
+
+# 3. Tests
+pytest
+```
+
+### Pipeline order
+
+| Step | Notebook | Script |
+|---|---|---|
+| Station name mapping & clustering (one-off) | `notebooks/station_name_mapping.ipynb` | – |
+| Download raw TfL data | `notebooks/data-download.ipynb` | `python -m src.download` |
+| Clean, aggregate, add features, load to DB | `notebooks/dataset_preprocessing.ipynb` | – |
+| Fit per-cluster scalers on the train period | – | `python -m src.scaler --config configs/train.yaml` |
+| Train & evaluate | `notebooks/training_notebook.ipynb` | `python -m src.training_script --config configs/train.yaml` |
+| Hyperparameter tuning | `notebooks/tune_hyperparameters_notebook.ipynb` | `python -m src.training_script --tune` |
+| Exploratory data analysis | `notebooks/exploratory-data-analysis-duckdb.ipynb` | – |
+
+**Train/val/test split:** fixed, non-overlapping date ranges `[start, end)` shared by all clusters, set in
+`configs/train.yaml` (`data.train_period`, `data.val_period`, `data.test_period`). The split is not stored in the
+database, so appending new data never moves rows between splits. The test period is held out from training and tuning.
+Databases created with the earlier `split` column can drop it with `psql -f sql/002_drop_split_column.sql`.
+
+Experiments are tracked in `./mlruns`: `mlflow ui --backend-store-uri ./mlruns`.
+
+---
+
 ## Example Use Case
 
 Forecasting bike demand for each cluster can help optimize bike distribution logistics, reduce shortages or surpluses, and ultimately improve the efficiency of the system.

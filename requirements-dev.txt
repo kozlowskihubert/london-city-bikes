@@ -1,0 +1,16 @@
+-r requirements.txt
+pytest>=7.0
+pre-commit
+ruff
+
+# Live view of Optuna studies stored in PostgreSQL
+optuna-dashboard
+
+# Notebooks (EDA, station name mapping)
+ipykernel
+pandas
+seaborn
+plotly
+folium
+fuzzywuzzy
+python-Levenshtein
