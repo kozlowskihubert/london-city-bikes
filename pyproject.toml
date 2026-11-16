@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "london-city-bikes"
+version = "0.1.0"
+description = "Demand forecasting for London's cycle hire system (PyTorch LSTM, Polars, PostgreSQL, MLflow)."
+readme = "README.md"
+requires-python = ">=3.9"
+dynamic = ["dependencies"]
+
+[tool.setuptools]
+packages = ["src"]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+[tool.pytest.ini_options]
+minversion = "7.0"
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = [
+    "gpu: needs a CUDA device (skipped otherwise)",
+    "integration: needs the PostgreSQL database from .env (skipped otherwise)",
+    "artifacts: needs the real scalers/checkpoints in data/ (skipped otherwise)",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+extend-exclude = ["notebooks"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["UP006", "UP007", "UP035"]  # keep typing.Dict/Optional style while on Python 3.9
