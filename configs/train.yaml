@@ -5,9 +5,9 @@ data:
   # Chronological split: half-open [start, end) dates, the same for every cluster.
   # Periods must not overlap. Defaults (src/const.py): train 2017-2021, val 2022, test 2023.
   # After changing train_period, refit the scalers: python -m src.scaler --config configs/train.yaml
-  train_period: ["2018-01-01", "2021-01-01"]
-  val_period: ["2022-01-01", "2023-01-01"]
-  test_period: ["2023-01-01", "2024-01-01"]   # held out: never read by training or tuning
+  train_period: ["2017-01-01", "2024-01-01"]
+  val_period: ["2024-01-01", "2025-01-01"]
+  test_period: ["2025-01-01", "2026-01-01"]   # held out: never read by training or tuning
   exclude_clusters: null       # e.g. [3, 17]
   reduce_dataset_ratio: 0.2    # fraction of sliding windows used per cluster
   batch_size: 256

@@ -1,4 +1,3 @@
-from typing import Dict, Optional
 
 import numpy as np
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
@@ -16,7 +15,7 @@ def calculate_smape(y_true, y_pred, epsilon=1e-10):
     return 200 * np.mean(np.abs(y_pred - y_true) / (np.abs(y_pred) + np.abs(y_true) + epsilon))
 
 
-def regression_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[str, float]:
+def regression_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, float]:
     mse = mean_squared_error(y_true, y_pred)
     return {
         "MAE": mean_absolute_error(y_true, y_pred),
@@ -27,7 +26,7 @@ def regression_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[str, floa
     }
 
 
-def with_prefix(prefix: str, metrics: Dict[str, float]) -> Dict[str, float]:
+def with_prefix(prefix: str, metrics: dict[str, float]) -> dict[str, float]:
     return {f"{prefix}_{name}": value for name, value in metrics.items()}
 
 
@@ -46,10 +45,10 @@ def calculate_peak_metrics(y_true, y_pred, is_peak, peak_value=1):
 def evaluate_predictions(
     all_true: np.ndarray,
     all_preds: np.ndarray,
-    metadata: Optional[Dict[str, np.ndarray]] = None,
+    metadata: dict[str, np.ndarray] | None = None,
     timepoint_eval: bool = True,
     log_to_mlflow: bool = True,
-) -> Dict[str, float]:
+) -> dict[str, float]:
     """
     Evaluate predictions with multiple metrics and breakdowns
 

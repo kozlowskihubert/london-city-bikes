@@ -5,8 +5,8 @@ Download raw TfL cycle hire journey data.
 """
 import logging
 import re
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable, List, Union
 
 import requests
 from bs4 import BeautifulSoup
@@ -23,7 +23,7 @@ REQUEST_TIMEOUT = 60  # seconds
 
 
 def get_links(years: Iterable[int], base_url: str = BASE_URL, api_url: str = API_URL,
-              prefix: str = PREFIX) -> List[str]:
+              prefix: str = PREFIX) -> list[str]:
     """List journey CSV files for the given years using the S3 bucket listing (handles pagination)."""
     years = [str(year) for year in years]
     links = []
@@ -55,12 +55,12 @@ def get_links(years: Iterable[int], base_url: str = BASE_URL, api_url: str = API
     return links
 
 
-def sort_links_by_number(links: List[str]) -> List[str]:
+def sort_links_by_number(links: list[str]) -> list[str]:
     pattern = re.compile(r'usage-stats/(\d{2,3})JourneyDataExtract')
     return sorted(links, key=lambda link: int(pattern.search(link).group(1)))
 
 
-def download_files(links: Iterable[str], output_dir: Union[str, Path]) -> None:
+def download_files(links: Iterable[str], output_dir: str | Path) -> None:
     """Download files that are not present yet. Writes to a .part file first so interrupted downloads are retried."""
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)

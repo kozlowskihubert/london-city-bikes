@@ -7,14 +7,57 @@ name = "london-city-bikes"
 version = "0.1.0"
 description = "Demand forecasting for London's cycle hire system (PyTorch LSTM, Polars, PostgreSQL, MLflow)."
 readme = "README.md"
-requires-python = ">=3.9"
-dynamic = ["dependencies"]
+requires-python = ">=3.12"
+dependencies = [
+    "torch>=2.6",              # CUDA build from the PyTorch index, see [tool.uv.sources]; 2.6+ for export Dim.AUTO
+    "numpy",
+    "polars>=1.20",
+    "scikit-learn",
+    "matplotlib",
+    "mlflow>=3.18",            # "pt2" model logging with dynamic dims, DB tracking backend (file store removed)
+    "optuna>=4.9",             # heartbeat_stale_trial_callback / RetryHeartbeatStaleTrialCallback
+    "tqdm",
+    "psycopg2-binary>=2.9",
+    "python-dotenv",
+    "pyyaml",
+    "requests",
+    "beautifulsoup4",
+    "lxml",
+    "holidays>=0.111",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=7.0",
+    "pre-commit",
+    "ruff",
+    "optuna-dashboard",        # live view of Optuna studies stored in PostgreSQL
+]
+notebooks = [                  # EDA, station name mapping
+    "ipykernel",
+    "pandas",
+    "seaborn",
+    "plotly",
+    "folium",
+    "fuzzywuzzy",
+    "python-Levenshtein",
+]
+
+[tool.uv]
+default-groups = ["dev", "notebooks"]
+python-preference = "only-managed"   # uv's own CPython builds, never the Anaconda interpreter
+environments = ["sys_platform == 'win32'", "sys_platform == 'linux'"]  # local Windows + Linux cloud/Docker
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu126" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true                # only torch comes from this index, everything else from PyPI
 
 [tool.setuptools]
 packages = ["src"]
-
-[tool.setuptools.dynamic]
-dependencies = { file = ["requirements.txt"] }
 
 [tool.pytest.ini_options]
 minversion = "7.0"
@@ -28,9 +71,8 @@ markers = [
 
 [tool.ruff]
 line-length = 120
-target-version = "py39"
+target-version = "py312"
 extend-exclude = ["notebooks"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
-ignore = ["UP006", "UP007", "UP035"]  # keep typing.Dict/Optional style while on Python 3.9

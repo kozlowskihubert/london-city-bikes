@@ -16,7 +16,8 @@ def test_new_study_stores_config_and_accepts_same_config(tmp_path):
     assert study.user_attrs["config"]["data"]["train_period"] == ["2019-01-01", "2021-01-01"]
 
     # Non-defining keys (n_trials, timeout...) may change between resumes
-    check_study_config(study, load_config(overrides={"data": {"train_period": ["2019-01-01", "2021-01-01"]}, "tuning": {"n_trials": 50}}))
+    overrides = {"data": {"train_period": ["2019-01-01", "2021-01-01"]}, "tuning": {"n_trials": 50}}
+    check_study_config(study, load_config(overrides=overrides))
 
 
 def test_resume_with_different_defining_config_raises(tmp_path):
@@ -28,7 +29,8 @@ def test_resume_with_different_defining_config_raises(tmp_path):
 
 def test_config_from_trial_maps_params_epochs_and_seed(tmp_path):
     study = make_study(tmp_path)
-    check_study_config(study, load_config(overrides={"tuning": {"num_epochs": 7}, "data": {"val_period": ["2022-06-01", "2023-01-01"]}}))
+    overrides = {"tuning": {"num_epochs": 7}, "data": {"val_period": ["2022-06-01", "2023-01-01"]}}
+    check_study_config(study, load_config(overrides=overrides))
 
     def objective(trial):
         trial.suggest_categorical("batch_size", [128])

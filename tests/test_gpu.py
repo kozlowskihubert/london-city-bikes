@@ -34,7 +34,7 @@ def test_forward_and_backward_on_gpu_match_cpu(small_windows):
 
     criterion(out_cpu, y.reshape(out_cpu.shape)).backward()
     criterion(out_gpu, y.cuda().reshape(out_gpu.shape)).backward()
-    for (name, p_cpu), p_gpu in zip(model_cpu.named_parameters(), model_gpu.parameters()):
+    for (name, p_cpu), p_gpu in zip(model_cpu.named_parameters(), model_gpu.parameters(), strict=True):
         torch.testing.assert_close(p_gpu.grad.cpu(), p_cpu.grad, rtol=1e-3, atol=1e-5, msg=name)
 
 

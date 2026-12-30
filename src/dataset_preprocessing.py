@@ -6,7 +6,6 @@ import json
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union
 
 import polars as pl
 
@@ -20,8 +19,6 @@ from src.const import (
 )
 from src.database import load_polars_to_postgres
 from src.mappings import PROCESSED_DATA_COLUMN_MAPPING, RAW_DATA_COLUMN_MAPPING
-
-# TODO dane pogodowe, i podobne przechowywać w bazie danych
 from src.paths import (
     HOLIDAYS_DATA_PATH,
     NAME_MAPPING_PATH,
@@ -33,6 +30,7 @@ from src.paths import (
 logger = logging.getLogger(__name__)
 
 INTERVAL = f"{INTERVAL_MINUTES}m"
+LONDON_TZ = "Europe/London"  # TfL timestamps are in local time
 
 COLUMNS_TO_DROP = [
     'Bike Id', 'Bike model', 'Bike number', 'Rental Id',
@@ -48,15 +46,16 @@ FINAL_COLUMNS = [
 ]
 
 
-def load_station_mappings() -> Tuple[Dict[str, str], Dict[str, int]]:
+def load_station_mappings() -> tuple[dict[str, str], dict[str, int]]:
     """Load station name mappings and cluster assignments."""
-    with open(NAME_MAPPING_PATH, "r") as f:
+    with open(NAME_MAPPING_PATH) as f:
         station_name_mapping = json.load(f)
 
     station_locations_df = pl.read_csv(STATION_LOCATIONS_PATH)
     cluster_mapping = dict(zip(
         station_locations_df["canonical_name"].to_list(),
-        station_locations_df["cluster_label"].to_list()
+        station_locations_df["cluster_label"].to_list(),
+        strict=True,
     ))
 
     return station_name_mapping, cluster_mapping
@@ -72,14 +71,14 @@ def clean_null_data(df: pl.LazyFrame) -> pl.LazyFrame:
     return df.drop_nulls(subset=REQUIRED_COLUMNS)
 
 
-def map_station_names(df: pl.LazyFrame, name_mapping: Dict[str, str]) -> pl.LazyFrame:
+def map_station_names(df: pl.LazyFrame, name_mapping: dict[str, str]) -> pl.LazyFrame:
     return df.with_columns(
         pl.col("Start station").replace(name_mapping),
         pl.col("End station").replace(name_mapping),
     )
 
 
-def assign_clusters(df: pl.LazyFrame, cluster_mapping: Dict[str, int]) -> pl.LazyFrame:
+def assign_clusters(df: pl.LazyFrame, cluster_mapping: dict[str, int]) -> pl.LazyFrame:
     """Assign cluster labels to start and end stations, dropping rides with unknown stations."""
     return df.with_columns(
         pl.col("Start station").replace_strict(cluster_mapping, default=None).alias("Start cluster"),
@@ -116,8 +115,8 @@ def filter_invalid_rides(df: pl.LazyFrame) -> pl.LazyFrame:
     )
 
 
-def process_file(file_path: Union[str, Path], name_mapping: Dict[str, str],
-                 cluster_mapping: Dict[str, int]) -> pl.LazyFrame:
+def process_file(file_path: str | Path, name_mapping: dict[str, str],
+                 cluster_mapping: dict[str, int]) -> pl.LazyFrame:
     """Process a single CSV file through the complete cleaning pipeline."""
     df = pl.scan_csv(file_path, ignore_errors=True)
 
@@ -145,7 +144,7 @@ def count_rides(rides: pl.LazyFrame, side: str) -> pl.DataFrame:
     )
 
 
-def build_complete_grid(counts: List[pl.DataFrame]) -> pl.DataFrame:
+def build_complete_grid(counts: list[pl.DataFrame]) -> pl.DataFrame:
     """All cluster x interval combinations spanning the observed time range, so empty intervals get 0 rides."""
     all_counts = pl.concat([df.select("Cluster", "Interval") for df in counts])
     clusters = all_counts.select(pl.col("Cluster").unique().sort())
@@ -155,7 +154,22 @@ def build_complete_grid(counts: List[pl.DataFrame]) -> pl.DataFrame:
     return clusters.join(intervals.to_frame(), how="cross")
 
 
-def sum_counts(counts: List[pl.DataFrame], column: str) -> pl.DataFrame:
+def aggregate_counts(start_counts: list[pl.DataFrame], end_counts: list[pl.DataFrame]) -> pl.DataFrame:
+    """Starts and ends per cluster and interval on a complete grid, empty intervals filled with 0.
+
+    The grid spans the start times only: the files cover rides by start date, so returns of long hires
+    that end after the last file would add intervals with no starts and almost no ends (and block the
+    next append with primary key conflicts). Those few returns are dropped.
+    """
+    return (
+        build_complete_grid(start_counts)
+        .join(sum_counts(start_counts, "Starts"), on=["Cluster", "Interval"], how="left")
+        .join(sum_counts(end_counts, "Ends"), on=["Cluster", "Interval"], how="left")
+        .fill_null(0)
+    )
+
+
+def sum_counts(counts: list[pl.DataFrame], column: str) -> pl.DataFrame:
     """Combine per-file counts (rides can span file boundaries in the same interval)."""
     return pl.concat(counts).group_by(["Cluster", "Interval"]).agg(pl.col(column).sum())
 
@@ -185,9 +199,29 @@ def add_peak_hour_indicator(df: pl.DataFrame) -> pl.DataFrame:
     return df.with_columns((weekday_condition | weekend_condition).cast(pl.Int8).alias("IsPeak"))
 
 
+def weather_utc_to_london(df_weather: pl.DataFrame) -> pl.DataFrame:
+    """Shift hourly UTC weather to London local time.
+
+    There are two time changes a year need handling:
+    - October (BST -> GMT): two UTC hours fall on the same local hour, their values are averaged,
+    - March (GMT -> BST): one local hour does not exist, it is filled with the previous hour, so the
+      grid stays at 24 hours per day.
+    """
+    return (
+        df_weather
+        .with_columns(
+            pl.col("interval").dt.replace_time_zone("UTC").dt.convert_time_zone(LONDON_TZ).dt.replace_time_zone(None)
+        )
+        .group_by("interval", maintain_order=True).mean()
+        .sort("interval")
+        .upsample(time_column="interval", every="1h")
+        .fill_null(strategy="forward")
+    )
+
+
 def load_and_prepare_weather_data() -> pl.DataFrame:
-    """Load hourly weather data and duplicate each hour to both half-hour intervals."""
-    df_weather = (
+    """Load hourly UTC weather, convert it to London local time and duplicate each hour to both half-hours."""
+    df_weather = weather_utc_to_london(
         pl.read_csv(WEATHER_DATA_PATH)
         .with_columns(pl.col("time").str.to_datetime().alias("interval"))
         .drop("time")
@@ -226,8 +260,8 @@ def add_features(aggregated_df: pl.DataFrame) -> pl.DataFrame:
 
 
 def aggregate_dataset_pipeline(
-    csv_files: List[Union[str, Path]],
-    parquet_dir: Optional[Path] = PROCESSED_DATASET_DIR,
+    csv_files: list[str | Path],
+    parquet_dir: Path | None = PROCESSED_DATASET_DIR,
     should_load_to_postgres: bool = False,
 ) -> pl.DataFrame:
     """
@@ -254,13 +288,7 @@ def aggregate_dataset_pipeline(
         logger.warning("No valid data processed.")
         return pl.DataFrame()
 
-    aggregated_df = (
-        build_complete_grid(start_counts + end_counts)
-        .join(sum_counts(start_counts, "Starts"), on=["Cluster", "Interval"], how="left")
-        .join(sum_counts(end_counts, "Ends"), on=["Cluster", "Interval"], how="left")
-        .fill_null(0)
-        .rename(PROCESSED_DATA_COLUMN_MAPPING, strict=False)
-    )
+    aggregated_df = aggregate_counts(start_counts, end_counts).rename(PROCESSED_DATA_COLUMN_MAPPING, strict=False)
     aggregated_df = add_features(aggregated_df)
 
     if parquet_dir:

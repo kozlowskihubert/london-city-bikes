@@ -14,7 +14,6 @@ import pickle
 import platform
 import sys
 from pathlib import Path
-from typing import Dict, Tuple
 
 import numpy as np
 import polars as pl
@@ -32,7 +31,7 @@ FORWARD_TOL = {"rtol": 1e-5, "atol": 1e-6}   # same weights, same input: only ke
 TRAINED_TOL = {"rtol": 1e-4, "atol": 1e-5}   # a few optimizer steps let small differences accumulate
 
 
-def compute_outputs(frame: pl.DataFrame, scaler, state_dict) -> Tuple[Dict[str, np.ndarray], Dict[str, float]]:
+def compute_outputs(frame: pl.DataFrame, scaler, state_dict) -> tuple[dict[str, np.ndarray], dict[str, float]]:
     """Everything the golden test compares (arrays, metrics), computed deterministically on the CPU."""
     loader = make_loader(frame, scaler)
     model = make_model()
@@ -135,7 +134,8 @@ def regenerate() -> None:
     (GOLDEN_DIR / "golden_metrics.json").write_text(json.dumps(metrics, indent=2))
     (GOLDEN_DIR / "ENVIRONMENT.txt").write_text(
         f"python {sys.version.split()[0]} ({platform.platform()})\n"
-        f"torch {torch.__version__}\nnumpy {np.__version__}\npolars {pl.__version__}\nscikit-learn {sklearn.__version__}\n"
+        f"torch {torch.__version__}\nnumpy {np.__version__}\npolars {pl.__version__}\n"
+        f"scikit-learn {sklearn.__version__}\n"
     )
     print(f"Golden files written to {GOLDEN_DIR}")
 

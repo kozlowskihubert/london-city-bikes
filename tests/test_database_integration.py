@@ -1,17 +1,21 @@
 """Integration tests against the real PostgreSQL from .env (read-only, except a temporary table).
 
 Skipped when the database is unreachable. They cover the driver stack that unit tests mock away:
-psycopg2 connection, polars.read_database with query parameters, and COPY in load_polars_to_postgres.
+psycopg2 connection, polars.read_database with query parameters, COPY in load_polars_to_postgres,
+and the SQLAlchemy URLs used by Optuna and MLflow (unit tests use throwaway SQLite for both).
 """
 from contextlib import closing
 from datetime import datetime
 
+import mlflow
+import optuna
 import polars as pl
 import psycopg2
 import pytest
 
-from src.const import DATASET_COLUMNS
+from src.const import DATASET_COLUMNS, MLFLOW_TRACKING_URI
 from src.database import get_connection, load_data_from_postgres, load_polars_to_postgres
+from src.training_script import get_optuna_storage
 
 pytestmark = pytest.mark.integration
 
@@ -62,3 +66,16 @@ def test_copy_roundtrip(temp_table):
     loaded = load_data_from_postgres(table_name=temp_table)
 
     assert loaded.sort("cluster").to_dicts() == df.to_dicts()
+
+
+def test_optuna_storage_schema_is_compatible():
+    """Fails if the URL's driver is missing or the stored schema needs `optuna storage upgrade`."""
+    storage = get_optuna_storage()  # RDBStorage runs its schema compatibility check on creation
+    assert storage.get_current_version() == storage.get_head_version()
+    optuna.get_all_study_summaries(storage)  # existing studies are readable
+
+
+def test_mlflow_tracking_database_is_reachable():
+    """MLflow creates/upgrades its tables in its own database on first use, then can query them."""
+    client = mlflow.tracking.MlflowClient(MLFLOW_TRACKING_URI)
+    assert client.search_experiments() is not None

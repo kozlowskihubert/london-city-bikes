@@ -1,9 +1,10 @@
 import logging
 import tempfile
+from collections.abc import Iterable, Sequence
 from contextlib import closing
 from datetime import date
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Any
 
 import polars as pl
 import psycopg2
@@ -14,24 +15,24 @@ from src.const import POSTGRES_AGGREGATED_TABLE, POSTGRES_PARAMS
 logger = logging.getLogger(__name__)
 
 
-def to_date(value: Union[str, date]) -> date:
+def to_date(value: str | date) -> date:
     """Accept an ISO date string ('2022-01-01') or a date (PyYAML parses unquoted dates)."""
     return value if isinstance(value, date) else date.fromisoformat(value)
 
 
-def get_connection(conn_params: Optional[Dict[str, Any]] = None):
+def get_connection(conn_params: dict[str, Any] | None = None):
     """Open a PostgreSQL connection. Use as `with closing(get_connection()) as conn:`."""
     return psycopg2.connect(**(conn_params or POSTGRES_PARAMS))
 
 
 def build_select_query(
-    period: Optional[Sequence[Union[str, date]]] = None,
-    exclude_clusters: Optional[Iterable[int]] = None,
+    period: Sequence[str | date] | None = None,
+    exclude_clusters: Iterable[int] | None = None,
     table_name: str = POSTGRES_AGGREGATED_TABLE,
-) -> Tuple[sql.Composed, List[Any]]:
+) -> tuple[sql.Composed, list[Any]]:
     """SELECT for rows with start <= interval < end, optionally without some clusters."""
     query = sql.SQL("SELECT * FROM {} WHERE TRUE").format(sql.Identifier(table_name))
-    params: List[Any] = []
+    params: list[Any] = []
 
     if period is not None:
         start, end = (to_date(value) for value in period)
@@ -47,9 +48,9 @@ def build_select_query(
 
 
 def load_data_from_postgres(
-    period: Optional[Sequence[Union[str, date]]] = None,
-    exclude_clusters: Optional[Iterable[int]] = None,
-    conn_params: Optional[Dict[str, Any]] = None,
+    period: Sequence[str | date] | None = None,
+    exclude_clusters: Iterable[int] | None = None,
+    conn_params: dict[str, Any] | None = None,
     table_name: str = POSTGRES_AGGREGATED_TABLE,
 ) -> pl.DataFrame:
     """Load rows from a half-open date range [start, end), e.g. a split period from the config."""
@@ -66,7 +67,7 @@ def load_data_from_postgres(
 def load_polars_to_postgres(
     df: pl.DataFrame,
     table_name: str = POSTGRES_AGGREGATED_TABLE,
-    conn_params: Optional[Dict[str, Any]] = None,
+    conn_params: dict[str, Any] | None = None,
 ) -> None:
     """Append a Polars DataFrame to a PostgreSQL table using COPY (columns matched by name)."""
     copy_query = sql.SQL("COPY {} ({}) FROM STDIN WITH CSV HEADER").format(
@@ -79,7 +80,7 @@ def load_polars_to_postgres(
         df.write_csv(csv_path)
 
         with closing(get_connection(conn_params)) as conn:
-            with conn, conn.cursor() as cursor, open(csv_path, "r") as f:
+            with conn, conn.cursor() as cursor, open(csv_path) as f:
                 logger.info("Loading %d rows into table '%s'", len(df), table_name)
                 cursor.copy_expert(copy_query, f)
 

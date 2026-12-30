@@ -1,6 +1,16 @@
 tfl_cycling_data/
 mlruns/
+mlartifacts/
 src/__pycache__/
-data/scalers/
-data/results/
-archiwum/
+data/
+images/
+.pytest_cache/
+.ruff_cache/
+
+stations_map.html
+
+# Python environment and bytecode
+.venv/
+__pycache__/
+*.egg-info/
+.env

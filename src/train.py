@@ -1,6 +1,6 @@
 import copy
 import logging
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -22,9 +22,9 @@ def run_epoch(
     model: torch.nn.Module,
     dataloader: DataLoader,
     criterion: torch.nn.Module,
-    optimizer: Optional[torch.optim.Optimizer] = None,
-    progress_desc: Optional[str] = None,
-) -> Dict[str, float]:
+    optimizer: torch.optim.Optimizer | None = None,
+    progress_desc: str | None = None,
+) -> dict[str, float]:
     """One pass over the dataloader. Trains when an optimizer is given, otherwise evaluates.
 
     Pass `progress_desc` to show a per-batch progress bar (removed once the epoch finishes).
@@ -72,11 +72,11 @@ def train_model(
     criterion: torch.nn.Module,
     optimizer: torch.optim.Optimizer,
     num_epochs: int = 10,
-    patience: Optional[int] = PATIENCE,
+    patience: int | None = PATIENCE,
     log_to_mlflow: bool = True,
-    trial: Optional[optuna.Trial] = None,
+    trial: optuna.Trial | None = None,
     show_progress: bool = False,
-) -> Tuple[torch.nn.Module, Dict[str, Any]]:
+) -> tuple[torch.nn.Module, dict[str, Any]]:
     """Train with early stopping; returns the model with the best validation weights and a checkpoint dict.
 
     With an Optuna `trial`, the validation loss is reported after every epoch (visible live in
@@ -158,8 +158,8 @@ def load_checkpoint_and_resume_training(
     train_dataloader: DataLoader,
     val_dataloader: DataLoader,
     additional_epochs: int,
-    patience: Optional[int] = PATIENCE,
-) -> Tuple[torch.nn.Module, Dict[str, Any]]:
+    patience: int | None = PATIENCE,
+) -> tuple[torch.nn.Module, dict[str, Any]]:
     checkpoint = torch.load(checkpoint_path, map_location=DEVICE)
     model.load_state_dict(checkpoint["model_state_dict"])
     optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
@@ -175,10 +175,10 @@ def load_checkpoint_and_resume_training(
     )
 
 
-def plot_losses(history: Dict[str, list]) -> None:
+def plot_losses(history: dict[str, list]) -> None:
     """Plot training curves from checkpoint["history"] (call from a notebook)."""
     _, axes = plt.subplots(1, 2, figsize=(14, 5))
-    for ax, metric, label in zip(axes, ("loss", "mae"), ("Loss", "MAE")):
+    for ax, metric, label in zip(axes, ("loss", "mae"), ("Loss", "MAE"), strict=True):
         ax.plot(history[f"train_{metric}"], label=f"Train {label}")
         ax.plot(history[f"val_{metric}"], label=f"Validation {label}")
         ax.set_xlabel("Epoch")

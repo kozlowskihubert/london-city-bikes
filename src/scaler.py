@@ -1,6 +1,5 @@
 import pickle
 from pathlib import Path
-from typing import Dict, Union
 
 import polars as pl
 from sklearn.preprocessing import MinMaxScaler
@@ -14,10 +13,10 @@ SCALER_FILENAME_SUFFIX = "_cluster_scaler.pkl"
 class ScalerManager:
     """Handles creation and caching of MinMaxScalers for each cluster"""
 
-    def __init__(self, scaler_dir: Union[str, Path] = SCALER_DIR):
+    def __init__(self, scaler_dir: str | Path = SCALER_DIR):
         self.scaler_dir = Path(scaler_dir)
         self.scaler_dir.mkdir(parents=True, exist_ok=True)
-        self.scalers: Dict[int, MinMaxScaler] = {}
+        self.scalers: dict[int, MinMaxScaler] = {}
 
     def _scaler_path(self, cluster: int) -> Path:
         return self.scaler_dir / f"{cluster}{SCALER_FILENAME_SUFFIX}"
@@ -46,7 +45,7 @@ class ScalerManager:
         for cluster in df["cluster"].unique().to_list():
             self.create_scaler(df, int(cluster))
 
-    def get_all_scalers(self) -> Dict[int, MinMaxScaler]:
+    def get_all_scalers(self) -> dict[int, MinMaxScaler]:
         """Returns all scalers saved in scaler_dir, keyed by cluster id."""
         clusters = (
             int(path.name[:-len(SCALER_FILENAME_SUFFIX)])

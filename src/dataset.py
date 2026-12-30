@@ -1,4 +1,5 @@
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from collections.abc import Iterable, Sequence
+from typing import Any
 
 import numpy as np
 import polars as pl
@@ -15,7 +16,7 @@ from src.const import (
 from src.database import load_data_from_postgres
 from src.scaler import ScalerManager
 
-Batch = Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
+Batch = tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
 
 
 class TimeSeriesDataset(Dataset):
@@ -23,8 +24,8 @@ class TimeSeriesDataset(Dataset):
 
     def __init__(
         self,
-        data: Dict[int, pl.DataFrame],
-        scalers: Dict[int, Any],
+        data: dict[int, pl.DataFrame],
+        scalers: dict[int, Any],
         reduce_dataset_ratio: float = REDUCE_DATASET_RATIO,
     ) -> None:
         self.data = data
@@ -32,9 +33,9 @@ class TimeSeriesDataset(Dataset):
         self.seq_length = SEQ_LENGTH
         self.pred_length = PRED_LENGTH
         self.reduce_dataset_ratio = reduce_dataset_ratio
-        self.samples: List[Tuple[int, np.ndarray, int]] = self._prepare_samples()
+        self.samples: list[tuple[int, np.ndarray, int]] = self._prepare_samples()
 
-    def _prepare_samples(self) -> List[Tuple[int, np.ndarray, int]]:
+    def _prepare_samples(self) -> list[tuple[int, np.ndarray, int]]:
         all_samples = []
 
         for cluster, df in self.data.items():
@@ -70,7 +71,7 @@ def batch_to_device(batch: Batch, device: torch.device) -> Batch:
     return tuple(tensor.to(device) for tensor in batch)
 
 
-def group_by_cluster(df: pl.DataFrame) -> Dict[int, pl.DataFrame]:
+def group_by_cluster(df: pl.DataFrame) -> dict[int, pl.DataFrame]:
     return {
         cluster: cluster_df
         for (cluster,), cluster_df in df.partition_by("cluster", as_dict=True, maintain_order=True).items()
@@ -79,7 +80,7 @@ def group_by_cluster(df: pl.DataFrame) -> Dict[int, pl.DataFrame]:
 
 def get_dataset(
     period: Sequence[str],
-    exclude_clusters: Optional[Iterable[int]] = None,
+    exclude_clusters: Iterable[int] | None = None,
     reduce_dataset_ratio: float = REDUCE_DATASET_RATIO,
 ) -> TimeSeriesDataset:
     """Dataset of one split period [start, end). Windows never cross the period's boundaries."""
@@ -92,7 +93,7 @@ def get_dataset(
 
 def get_dataloader(
     period: Sequence[str],
-    exclude_clusters: Optional[Iterable[int]] = None,
+    exclude_clusters: Iterable[int] | None = None,
     batch_size: int = BATCH_SIZE,
     reduce_dataset_ratio: float = REDUCE_DATASET_RATIO,
     num_workers: int = 0,

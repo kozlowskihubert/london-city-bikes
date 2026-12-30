@@ -37,8 +37,12 @@ def isolated_pipeline(small_windows, tmp_path, monkeypatch):
     monkeypatch.setattr(ts, "PREDICTIONS_PATH", results_dir / "predictions.npy")
     monkeypatch.setattr(ts, "SCALER_DIR", scaler_dir)
 
-    tracking_uri = (tmp_path / "mlruns").as_uri()
-    monkeypatch.setattr(ts, "setup_mlflow", lambda: mlflow_logging.setup_mlflow("smoke-test", tracking_uri))
+    # Throwaway SQLite tracking DB: same SQLAlchemy store as the PostgreSQL one, but nothing reaches the real DB
+    tracking_uri = f"sqlite:///{(tmp_path / 'mlflow.db').as_posix()}"
+    artifact_root = (tmp_path / "mlartifacts").as_uri()
+    monkeypatch.setattr(
+        ts, "setup_mlflow", lambda: mlflow_logging.setup_mlflow("smoke-test", tracking_uri, artifact_root),
+    )
     monkeypatch.setattr(ts, "get_dataloaders", lambda config: (
         make_loader(df_train, scaler, shuffle=True), make_loader(df_val, scaler),
     ))
@@ -48,7 +52,11 @@ def isolated_pipeline(small_windows, tmp_path, monkeypatch):
         return model, torch.optim.Adam(model.parameters(), lr=1e-2), LinearWeightedMSELoss()
 
     monkeypatch.setattr(ts, "build_training_components", build_components)
-    monkeypatch.setattr(predict, "ScalerManager", lambda: type("Fake", (), {"get_all_scalers": lambda self: {0: scaler}})())
+    class FakeScalerManager:  # predict() loads scalers from disk when none are passed
+        def get_all_scalers(self):
+            return {0: scaler}
+
+    monkeypatch.setattr(predict, "ScalerManager", FakeScalerManager)
 
     yield tmp_path, tracking_uri
     mlflow.end_run()  # never leak an active run into other tests if the pipeline failed midway
@@ -83,12 +91,13 @@ def test_training_pipeline_end_to_end(isolated_pipeline):
     artifact_dirs = {a.path for a in client.list_artifacts(run.info.run_id)}
     assert {"results", "scalers", "model_architecture.txt"} <= artifact_dirs
 
-    # The logged MLflow model loads back and gives the same output as the trained model
+    # The logged MLflow model ("pt2" export, already in eval mode) loads back and gives the same output as the
+    # trained model, for a batch of 8 although it was exported with a batch of 2 (dynamic batch dimension)
     mlflow.set_tracking_uri(tracking_uri)
     loaded = mlflow.pytorch.load_model(f"runs:/{run.info.run_id}/model", map_location="cpu")
     x, future, _, cluster_id = next(iter(make_loader(make_frame(20), MinMaxScaler().fit(make_frame(20).to_numpy()))))
+    assert x.shape[0] == 8
     model.eval()
-    loaded.eval()
     with torch.no_grad():
         torch.testing.assert_close(loaded(x, future, cluster_id), model(x, future, cluster_id))
 

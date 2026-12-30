@@ -1,4 +1,3 @@
-from typing import Dict, Optional, Tuple
 
 import numpy as np
 import torch
@@ -20,8 +19,8 @@ def predict(
     model: torch.nn.Module,
     dataloader: DataLoader,
     extract_metadata: bool = True,
-    scalers: Optional[Dict] = None,
-) -> Tuple[np.ndarray, np.ndarray, Optional[Dict[str, np.ndarray]]]:
+    scalers: dict | None = None,
+) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray] | None]:
     """
     Predict on a dataloader and inverse-transform to real ride counts.
 
@@ -48,7 +47,7 @@ def predict(
     return np.vstack(predictions_list), np.vstack(true_values_list), metadata
 
 
-def build_metadata(scaled_future: np.ndarray) -> Dict[str, np.ndarray]:
+def build_metadata(scaled_future: np.ndarray) -> dict[str, np.ndarray]:
     """Convert MinMax-scaled metadata columns (samples, PRED_LENGTH, 3) to flat integer arrays."""
     flat = scaled_future.reshape(-1, len(METADATA_COLUMNS))
     day_of_week, holiday, is_peak = flat.T
@@ -59,7 +58,7 @@ def build_metadata(scaled_future: np.ndarray) -> Dict[str, np.ndarray]:
     }
 
 
-def inverse_transform_by_cluster(values: np.ndarray, cluster_ids: np.ndarray, scalers: Dict) -> np.ndarray:
+def inverse_transform_by_cluster(values: np.ndarray, cluster_ids: np.ndarray, scalers: dict) -> np.ndarray:
     """Apply each cluster's scaler to the target columns of (samples, PRED_LENGTH, 2) values."""
     transformed = np.empty_like(values)
     for cluster in np.unique(cluster_ids):

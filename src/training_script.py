@@ -8,12 +8,13 @@ Training entry point.
 """
 import argparse
 import copy
+import itertools
 import json
 import logging
 import random
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple, Union
+from typing import Any
 
 import mlflow
 import numpy as np
@@ -32,9 +33,9 @@ from src.const import (
     LEARNING_RATE,
     NUM_EPOCHS,
     NUM_LAYERS,
+    OPTUNA_STORAGE_URL,
     OUTPUT_SIZE,
     PATIENCE,
-    POSTGRES_URL,
     PRED_LENGTH,
     REDUCE_DATASET_RATIO,
     TEST_PERIOD,
@@ -68,9 +69,11 @@ from src.train import load_checkpoint_and_resume_training, train_model
 
 logger = logging.getLogger(__name__)
 
+type Config = dict[str, dict[str, Any]]  # {section: {key: value}}, e.g. config["training"]["seed"]
+
 SPLIT_NAMES = ("train", "val", "test")
 
-DEFAULT_CONFIG: Dict[str, Dict[str, Any]] = {
+DEFAULT_CONFIG: Config = {
     "data": {
         "train_period": list(TRAIN_PERIOD),   # [start, end) - same dates for every cluster
         "val_period": list(VAL_PERIOD),
@@ -109,7 +112,7 @@ DEFAULT_CONFIG: Dict[str, Dict[str, Any]] = {
 
 # Config values that define what a trial's objective value means. Resuming a study with different
 # values would silently mix incomparable trials, so they are stored in the study and checked on resume.
-STUDY_DEFINING_KEYS: Dict[str, Tuple[str, ...]] = {
+STUDY_DEFINING_KEYS: dict[str, tuple[str, ...]] = {
     "data": ("train_period", "val_period", "exclude_clusters", "reduce_dataset_ratio"),
     "model": ("use_cluster_embedding",),
     "training": ("patience",),
@@ -118,26 +121,26 @@ STUDY_DEFINING_KEYS: Dict[str, Tuple[str, ...]] = {
 
 # Config keys a search space may tune, by section. Other data keys would need the datasets reloaded
 # per trial; training.num_epochs is the tuning budget (tuning.num_epochs).
-TUNABLE_KEYS: Dict[str, Tuple[str, ...]] = {
+TUNABLE_KEYS: dict[str, tuple[str, ...]] = {
     "data": ("batch_size",),
     "model": tuple(DEFAULT_CONFIG["model"]),
     "training": ("learning_rate", "patience"),
 }
-PARAM_SECTIONS: Dict[str, str] = {key: section for section, keys in TUNABLE_KEYS.items() for key in keys}
+PARAM_SECTIONS: dict[str, str] = {key: section for section, keys in TUNABLE_KEYS.items() for key in keys}
 
-SEARCH_SPACE_FIELDS: Dict[str, Tuple[set, set]] = {  # type -> (required, optional) fields
+SEARCH_SPACE_FIELDS: dict[str, tuple[set, set]] = {  # type -> (required, optional) fields
     "categorical": ({"choices"}, set()),
     "int": ({"low", "high"}, {"step", "log"}),
     "float": ({"low", "high"}, {"step", "log"}),
 }
 
 
-def load_config(path: Optional[str] = None, overrides: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Dict[str, Any]]:
+def load_config(path: str | None = None, overrides: Config | None = None) -> Config:
     """Defaults <- YAML file <- explicit overrides (section by section)."""
     config = copy.deepcopy(DEFAULT_CONFIG)
     sources = []
     if path:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             sources.append(yaml.safe_load(f) or {})
     if overrides:
         sources.append(overrides)
@@ -156,25 +159,25 @@ def load_config(path: Optional[str] = None, overrides: Optional[Dict[str, Dict[s
     return config
 
 
-def validate_split_periods(data: Dict[str, Any]) -> None:
+def validate_split_periods(data: dict[str, Any]) -> None:
     """Each period must be non-empty, and train < val < test without overlaps."""
     periods = [(name, data[f"{name}_period"]) for name in SPLIT_NAMES]
     for name, (start, end) in periods:
         if start >= end:
             raise ValueError(f"data.{name}_period must have start < end, got {[start, end]}")
-    for (prev_name, (_, prev_end)), (name, (start, _)) in zip(periods, periods[1:]):
+    for (prev_name, (_, prev_end)), (name, (start, _)) in itertools.pairwise(periods):
         if start < prev_end:
             raise ValueError(f"data.{name}_period starts ({start}) before data.{prev_name}_period ends ({prev_end})")
 
 
-def load_search_space(source: Union[str, Path, Dict[str, Dict[str, Any]]]) -> Dict[str, Dict[str, Any]]:
+def load_search_space(source: str | Path | Config) -> Config:
     """Load and validate a search space: a YAML path (relative to the project root) or an inline dict."""
     if isinstance(source, dict):
         space = copy.deepcopy(source)
     else:
         path = Path(source)
         path = path if path.is_absolute() else PROJECT_ROOT / path
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             space = yaml.safe_load(f) or {}
 
     if not space:
@@ -184,7 +187,9 @@ def load_search_space(source: Union[str, Path, Dict[str, Dict[str, Any]]]) -> Di
             raise ValueError(f"Search space parameter {name!r} is not tunable; allowed: {sorted(PARAM_SECTIONS)}.")
         kind = (spec or {}).get("type")
         if kind not in SEARCH_SPACE_FIELDS:
-            raise ValueError(f"Search space parameter {name!r}: type must be one of {sorted(SEARCH_SPACE_FIELDS)}, got {kind!r}.")
+            raise ValueError(
+                f"Search space parameter {name!r}: type must be one of {sorted(SEARCH_SPACE_FIELDS)}, got {kind!r}."
+            )
         required, optional = SEARCH_SPACE_FIELDS[kind]
         fields = set(spec) - {"type"}
         if missing := required - fields:
@@ -199,7 +204,7 @@ def load_search_space(source: Union[str, Path, Dict[str, Dict[str, Any]]]) -> Di
     return space
 
 
-def suggest_params(trial: optuna.Trial, search_space: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+def suggest_params(trial: optuna.Trial, search_space: Config) -> dict[str, Any]:
     """Ask the trial for a value of every parameter in the search space."""
     params = {}
     for name, spec in search_space.items():
@@ -215,7 +220,7 @@ def suggest_params(trial: optuna.Trial, search_space: Dict[str, Dict[str, Any]])
     return params
 
 
-def apply_params(config: Dict[str, Dict[str, Any]], params: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+def apply_params(config: Config, params: dict[str, Any]) -> Config:
     """Copy of `config` with tuned parameters written into their sections."""
     config = copy.deepcopy(config)
     for name, value in params.items():
@@ -235,12 +240,12 @@ def _to_json(value: Any) -> Any:
     return json.loads(json.dumps(value, default=str))
 
 
-def _study_defining_values(config: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+def _study_defining_values(config: Config) -> dict[str, Any]:
     return _to_json({f"{section}.{key}": config.get(section, {}).get(key)
                      for section, keys in STUDY_DEFINING_KEYS.items() for key in keys})
 
 
-def check_study_config(study: optuna.Study, config: Dict[str, Dict[str, Any]]) -> None:
+def check_study_config(study: optuna.Study, config: Config) -> None:
     """Store the config in a new study; on resume, refuse a config that changes what trials measure."""
     stored = study.user_attrs.get("config")
     if stored is None:
@@ -250,7 +255,8 @@ def check_study_config(study: optuna.Study, config: Dict[str, Dict[str, Any]]) -
         study.set_user_attr("config", _to_json(config))
         return
 
-    stored_space, current_space = stored.get("tuning", {}).get("search_space"), _to_json(config["tuning"]["search_space"])
+    stored_space = stored.get("tuning", {}).get("search_space")
+    current_space = _to_json(config["tuning"]["search_space"])
     if isinstance(stored_space, dict) and stored_space != current_space:
         logger.warning("Search space differs from the one study %r was created with; new trials sample from "
                        "the current one (stored: %s)", study.study_name, stored_space)
@@ -266,23 +272,23 @@ def check_study_config(study: optuna.Study, config: Dict[str, Dict[str, Any]]) -
         )
 
 
-def get_optuna_storage(url: str = POSTGRES_URL, max_retry: int = 2) -> optuna.storages.RDBStorage:
+def get_optuna_storage(url: str = OPTUNA_STORAGE_URL, max_retry: int = 2) -> optuna.storages.RDBStorage:
     """RDB storage with heartbeats: a trial whose process died (e.g. preempted cloud VM) is marked FAIL
     by the next optimize() call instead of staying RUNNING forever, and re-run up to `max_retry` times."""
     return optuna.storages.RDBStorage(
         url,
         heartbeat_interval=60,
         grace_period=180,
-        failed_trial_callback=optuna.storages.RetryFailedTrialCallback(max_retry=max_retry),
+        heartbeat_stale_trial_callback=optuna.storages.RetryHeartbeatStaleTrialCallback(max_retry=max_retry),
     )
 
 
-def load_tuning_study(study_name: str, storage: Optional[str] = None) -> optuna.Study:
-    """Load an existing study (trials, params, per-epoch values, stored config) from PostgreSQL."""
-    return optuna.load_study(study_name=study_name, storage=storage or POSTGRES_URL)
+def load_tuning_study(study_name: str, storage: str | None = None) -> optuna.Study:
+    """Load an existing study (trials, params, per-epoch values, stored config) from the Optuna database."""
+    return optuna.load_study(study_name=study_name, storage=storage or OPTUNA_STORAGE_URL)
 
 
-def config_from_trial(study: optuna.Study, trial: Optional[optuna.trial.FrozenTrial] = None) -> Dict[str, Dict[str, Any]]:
+def config_from_trial(study: optuna.Study, trial: optuna.trial.FrozenTrial | None = None) -> Config:
     """Training config that reproduces a trial (default: the best one) with `training_pipeline`.
 
     Uses the config stored in the study, the trial's hyperparameters, its epoch budget and its seed.
@@ -319,14 +325,14 @@ def build_model(
     ).to(DEVICE)
 
 
-def build_training_components(config: Dict[str, Dict[str, Any]]) -> Tuple[LSTMModel, torch.optim.Optimizer, torch.nn.Module]:
+def build_training_components(config: Config) -> tuple[LSTMModel, torch.optim.Optimizer, torch.nn.Module]:
     model = build_model(**config["model"])
     optimizer = torch.optim.Adam(model.parameters(), lr=config["training"]["learning_rate"])
     criterion = LinearWeightedMSELoss()
     return model, optimizer, criterion
 
 
-def get_dataloaders(config: Dict[str, Dict[str, Any]]) -> Tuple[DataLoader, DataLoader]:
+def get_dataloaders(config: Config) -> tuple[DataLoader, DataLoader]:
     data = config["data"]
     common = {
         "exclude_clusters": data["exclude_clusters"],
@@ -339,7 +345,7 @@ def get_dataloaders(config: Dict[str, Dict[str, Any]]) -> Tuple[DataLoader, Data
     return train_dataloader, val_dataloader
 
 
-def save_model(model: torch.nn.Module, checkpoint: Dict[str, Any], run_name: str) -> Tuple[str, str]:
+def save_model(model: torch.nn.Module, checkpoint: dict[str, Any], run_name: str) -> tuple[str, str]:
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     model_path = MODELS_DIR / f"{run_name}_model_state_dict.pth"
     checkpoint_path = MODELS_DIR / f"{run_name}_checkpoint.pth"
@@ -348,7 +354,9 @@ def save_model(model: torch.nn.Module, checkpoint: Dict[str, Any], run_name: str
     return str(model_path), str(checkpoint_path)
 
 
-def evaluate_and_log(model: torch.nn.Module, val_dataloader: DataLoader) -> Tuple[np.ndarray, np.ndarray, Dict[str, float]]:
+def evaluate_and_log(
+    model: torch.nn.Module, val_dataloader: DataLoader,
+) -> tuple[np.ndarray, np.ndarray, dict[str, float]]:
     """Predict on the validation set, log metrics and save predictions as run artifacts."""
     preds, true_vals, metadata = predict(model, val_dataloader)
     metrics = evaluate_predictions(true_vals, preds, metadata)
@@ -360,7 +368,7 @@ def evaluate_and_log(model: torch.nn.Module, val_dataloader: DataLoader) -> Tupl
     return preds, true_vals, metrics
 
 
-def training_pipeline(config: Dict[str, Dict[str, Any]]) -> Tuple[LSTMModel, Dict[str, float]]:
+def training_pipeline(config: Config) -> tuple[LSTMModel, dict[str, float]]:
     training = config["training"]
     run_name = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     logger.info("Using device: %s", DEVICE)
@@ -391,7 +399,8 @@ def training_pipeline(config: Dict[str, Dict[str, Any]]) -> Tuple[LSTMModel, Dic
             model, checkpoint = train_model(num_epochs=training["num_epochs"], **train_kwargs)
 
         save_model(model, checkpoint, run_name)
-        log_trained_model(model)
+        x, future, _, cluster_id = next(iter(val_dataloader))
+        log_trained_model(model, input_example=(x[:2], future[:2], cluster_id[:2]))
         log_artifacts(SCALER_DIR, artifact_path="scalers")
 
         _, _, metrics = evaluate_and_log(model, val_dataloader)
@@ -403,7 +412,7 @@ def training_pipeline(config: Dict[str, Dict[str, Any]]) -> Tuple[LSTMModel, Dic
     return model, metrics
 
 
-def hyperparameter_tuning_pipeline(config: Dict[str, Dict[str, Any]]) -> optuna.Study:
+def hyperparameter_tuning_pipeline(config: Config) -> optuna.Study:
     # Resolve the search space file so the study stores the actual ranges, not just a path
     config = copy.deepcopy(config)
     config["tuning"]["search_space"] = search_space = load_search_space(config["tuning"]["search_space"])
@@ -469,7 +478,7 @@ def hyperparameter_tuning_pipeline(config: Dict[str, Dict[str, Any]]) -> optuna.
             n_startup_trials=tuning["pruner_startup_trials"],
             n_warmup_steps=tuning["pruner_warmup_epochs"],
         ),
-        storage=get_optuna_storage(POSTGRES_URL, max_retry=tuning["max_retry"]),
+        storage=get_optuna_storage(OPTUNA_STORAGE_URL, max_retry=tuning["max_retry"]),
         load_if_exists=True,
     )
     check_study_config(study, config)
@@ -504,7 +513,9 @@ def main() -> None:
     parser.add_argument("--config", default="configs/train.yaml", help="Path to the YAML config.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--tune", action="store_true", help="Run Optuna hyperparameter tuning instead of training.")
-    parser.add_argument("--search-space", help="Search space YAML for --tune (default: tuning.search_space in the config).")
+    parser.add_argument(
+        "--search-space", help="Search space YAML for --tune (default: tuning.search_space in the config).",
+    )
     mode.add_argument("--from-study", metavar="STUDY_NAME",
                       help="Retrain the best trial of a stored Optuna study (its stored config, params and seed).")
     args = parser.parse_args()

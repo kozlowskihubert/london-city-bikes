@@ -10,15 +10,13 @@ load_dotenv(PROJECT_ROOT / ".env")
 # DATASET CONSTANTS
 SEQ_LENGTH = 7 * 48  # 7 days * 48 half-hour intervals per day
 PRED_LENGTH = 48  # Predict 48 steps (24 hours) ahead
-REDUCE_DATASET_RATIO = 0.2
+REDUCE_DATASET_RATIO = 1
 INTERVAL_MINUTES = 30
-# Range limited by the available weather data (open-meteo CSV covers 2017-2023)
 MIN_YEAR = 2017
-MAX_YEAR = 2023
+MAX_YEAR = 2026
 NUM_CLUSTERS = 30
 
-# Chronological split, the same dates for every cluster: half-open [start, end) periods.
-# Fixed dates keep each split unchanged when new data is appended to the table.
+# Chronological split, the same dates for every cluster half-open [start, end) periods.
 TRAIN_PERIOD = ("2017-01-01", "2022-01-01")
 VAL_PERIOD = ("2022-01-01", "2023-01-01")
 TEST_PERIOD = ("2023-01-01", "2024-01-01")
@@ -69,11 +67,27 @@ POSTGRES_PARAMS = {
     "user": os.getenv("POSTGRES_USER", "postgres"),
     "password": os.getenv("POSTGRES_PASSWORD", "postgres"),
 }
-POSTGRES_URL = (
-    f"postgresql://{POSTGRES_PARAMS['user']}:{POSTGRES_PARAMS['password']}"
-    f"@{POSTGRES_PARAMS['host']}:{POSTGRES_PARAMS['port']}/{POSTGRES_PARAMS['database']}"
-)
+
+
+def postgres_url(database: str) -> str:
+    """SQLAlchemy URL for a database on the project's PostgreSQL server.
+
+    The driver is explicit: since SQLAlchemy 2.1 a bare "postgresql://" means psycopg 3, not psycopg2.
+    """
+    return (
+        f"postgresql+psycopg2://{POSTGRES_PARAMS['user']}:{POSTGRES_PARAMS['password']}"
+        f"@{POSTGRES_PARAMS['host']}:{POSTGRES_PARAMS['port']}/{database}"
+    )
+
+
+POSTGRES_URL = postgres_url(POSTGRES_PARAMS["database"])  # training data (aggregatedrides)
+
+# OPTUNA CONSTANTS
+OPTUNA_DB = os.getenv("OPTUNA_DB", "optuna")
+OPTUNA_STORAGE_URL = os.getenv("OPTUNA_STORAGE_URL", postgres_url(OPTUNA_DB))
 
 # MLFLOW CONSTANTS
-MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", (PROJECT_ROOT / "mlruns").as_uri())
+MLFLOW_DB = os.getenv("MLFLOW_DB", "mlflow")
+MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", postgres_url(MLFLOW_DB))
+MLFLOW_ARTIFACT_ROOT = os.getenv("MLFLOW_ARTIFACT_ROOT", (PROJECT_ROOT / "mlartifacts").as_uri())
 MLFLOW_EXPERIMENT_NAME = os.getenv("MLFLOW_EXPERIMENT_NAME", "london-city-bikes")
