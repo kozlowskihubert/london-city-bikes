@@ -1,94 +1,85 @@
+import copy
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
 import mlflow
 import mlflow.pytorch
+import torch
+from mlflow.models import ModelSignature
+from mlflow.types import Schema, TensorSpec
 
-def log_model_architecture(model):
+from src.const import MLFLOW_ARTIFACT_ROOT, MLFLOW_EXPERIMENT_NAME, MLFLOW_TRACKING_URI
+
+
+def setup_mlflow(
+    experiment_name: str = MLFLOW_EXPERIMENT_NAME,
+    tracking_uri: str = MLFLOW_TRACKING_URI,
+    artifact_root: str = MLFLOW_ARTIFACT_ROOT,
+) -> None:
+    """Point MLflow at the project's tracking database and create the experiment on first use.
+
+    A new experiment stores its artifacts under artifact_root, independent of the current working dir
+    (without it, a database backend without a tracking server defaults to ./mlruns in the cwd).
     """
-    Log model architecture details to MLflow
+    mlflow.set_tracking_uri(tracking_uri)
+    if mlflow.get_experiment_by_name(experiment_name) is None:
+        mlflow.create_experiment(experiment_name, artifact_location=f"{artifact_root}/{experiment_name}")
+    mlflow.set_experiment(experiment_name)
+
+
+def log_model_architecture(model) -> None:
+    mlflow.log_text(str(model), "model_architecture.txt")
+    mlflow.log_params({
+        "total_parameters": sum(p.numel() for p in model.parameters()),
+        "trainable_parameters": sum(p.numel() for p in model.parameters() if p.requires_grad),
+    })
+
+
+def log_params(params: dict[str, Any]) -> None:
+    mlflow.log_params(params)
+
+
+def log_metrics(metrics: dict[str, float], step: int | None = None) -> None:
+    mlflow.log_metrics({name: float(value) for name, value in metrics.items()}, step=step)
+
+
+def _tensor_spec(tensor: torch.Tensor, name: str) -> TensorSpec:
+    """Spec with a variable batch dimension (-1) and the example's other dimensions."""
+    return TensorSpec(tensor.numpy().dtype, (-1, *tensor.shape[1:]), name=name)
+
+
+def log_trained_model(
+    model,
+    input_example: Sequence[torch.Tensor],
+    input_names: Sequence[str] = ("x", "future_features", "cluster_id"),
+    name: str = "model",
+) -> None:
+    """Log the model in MLflow's "pt2" format (torch.export), traced with input_example.
+
+    input_example is the model's positional inputs, e.g. (x, future_features, cluster_id), with a batch of
+    at least 2 so the batch dimension is exported as dynamic. A CPU copy is exported, because an exported
+    graph is tied to its device: a CUDA export would not load on a machine without a GPU.
+    MLflow cannot infer a signature for several tensor inputs, so it is built here from the example.
     """
-    model_summary = str(model)
-    mlflow.log_text(model_summary, "model_architecture.txt")
-    
-    total_params = sum(p.numel() for p in model.parameters())
-    trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    
-    mlflow.log_param("total_parameters", total_params)
-    mlflow.log_param("trainable_parameters", trainable_params)
-    mlflow.log_param("hidden_size", model.hidden_size)
-    mlflow.log_param("num_layers", model.num_layers)
+    cpu_model = copy.deepcopy(model).cpu().eval()
+    cpu_example = tuple(tensor.detach().cpu() for tensor in input_example)
+    with torch.no_grad():
+        output = cpu_model(*cpu_example)
 
-def log_train_parameters(num_epochs, optimizer, criterion, batch_size, cluster):
-    mlflow.log_param("num_epochs", num_epochs)
-    mlflow.log_param("learning_rate", optimizer.param_groups[0]['lr'])
-    mlflow.log_param("batch_size", batch_size)
-    mlflow.log_param("criterion", criterion.__class__.__name__)
-    mlflow.log_param("optimizer", optimizer.__class__.__name__)
-    mlflow.log_param("cluster", cluster)
+    signature = ModelSignature(
+        inputs=Schema([_tensor_spec(t, n) for t, n in zip(cpu_example, input_names, strict=True)]),
+        outputs=Schema([_tensor_spec(output, "prediction")]),
+    )
+    mlflow.pytorch.log_model(
+        cpu_model, name=name, input_example=cpu_example, signature=signature, serialization_format="pt2",
+    )
 
-def log_train_parameters_with_embedding(num_epochs, optimizer, criterion, batch_size, USE_CLUSTER_EMBEDDING):
-    mlflow.log_param("num_epochs", num_epochs)
-    mlflow.log_param("learning_rate", optimizer.param_groups[0]['lr'])
-    mlflow.log_param("batch_size", batch_size)
-    mlflow.log_param("criterion", criterion.__class__.__name__)
-    mlflow.log_param("optimizer", optimizer.__class__.__name__)
-    mlflow.log_param("use_cluster_embedding", USE_CLUSTER_EMBEDDING)
 
-def log_training_metrics(metrics, epoch):
-    mlflow.log_metric("train_loss", metrics["train_loss"], step=epoch)
-    mlflow.log_metric("train_mae", metrics["train_mae"], step=epoch)
-    mlflow.log_metric("val_loss", metrics["val_loss"], step=epoch)
-    mlflow.log_metric("val_mae", metrics["val_mae"], step=epoch)
-    mlflow.log_metric("val_r2", metrics["val_r2"], step=epoch)
-
-def log_trained_model(model, model_name):
-    mlflow.pytorch.log_model(model, model_name)
-
-def log_true_and_predictions_values(true_values, predictions):
-    mlflow.log_artifact(true_values)
-    mlflow.log_artifact(predictions)
-
-def log_overall_prediction_metrics(metrics):
-    mlflow.log_metric("MAE", metrics["MAE"])
-    mlflow.log_metric("MSE", metrics["MSE"])
-    mlflow.log_metric("RMSE", metrics["RMSE"])
-    mlflow.log_metric("R2", metrics["R2"])
-    mlflow.log_metric("sMAPE", metrics["sMAPE"])
-    
-    mlflow.log_metric("Starts_MAE", metrics["Starts_MAE"])
-    mlflow.log_metric("Starts_RMSE", metrics["Starts_RMSE"])
-    mlflow.log_metric("Starts_R2", metrics["Starts_R2"])
-    mlflow.log_metric("Starts_sMAPE", metrics["Starts_sMAPE"])
-    
-    mlflow.log_metric("Ends_MAE", metrics["Ends_MAE"])
-    mlflow.log_metric("Ends_RMSE", metrics["Ends_RMSE"])
-    mlflow.log_metric("Ends_R2", metrics["Ends_R2"])
-    mlflow.log_metric("Ends_sMAPE", metrics["Ends_sMAPE"])
-
-def log_day_prediction_metrics(day, day_mae, day_rmse, day_r2):
-    mlflow.log_metric(f"Day_MAE", day_mae, step=day)
-    mlflow.log_metric(f"Day_RMSE", day_rmse, step=day)
-    mlflow.log_metric(f"Day_R2", day_r2, step=day)
-
-def log_weekend_prediction_metrics(weekend_mae, weekend_rmse, weekend_r2):
-    mlflow.log_metric("Weekend_MAE", weekend_mae)
-    mlflow.log_metric("Weekend_RMSE", weekend_rmse)
-    mlflow.log_metric("Weekend_R2", weekend_r2)
-
-def log_weekday_prediction_metrics(weekday_mae, weekday_rmse, weekday_r2):
-    mlflow.log_metric("Weekday_MAE", weekday_mae)
-    mlflow.log_metric("Weekday_RMSE", weekday_rmse)
-    mlflow.log_metric("Weekday_R2", weekday_r2)
-
-def log_peak_prediction_metrics(peak_mae, peak_rmse, peak_smape):
-    mlflow.log_metric("Peak_MAE", peak_mae)
-    mlflow.log_metric("Peak_RMSE", peak_rmse)
-    mlflow.log_metric("Peak_sMAPE", peak_smape)
-
-def log_no_peak_prediction_metrics(non_peak_mae, non_peak_rmse, non_peak_smape):
-    mlflow.log_metric("No_Peak_MAE", non_peak_mae)
-    mlflow.log_metric("No_Peak_RMSE", non_peak_rmse)
-    mlflow.log_metric("No_Peak_sMAPE", non_peak_smape)
-
-def log_timepoint_prediction_metric(t_mae, t_rmse, t_r2, step):
-    mlflow.log_metric(f"Timepoint_MAE", t_mae, step=step)
-    mlflow.log_metric(f"Timepoint_RMSE", t_rmse, step=step)
-    mlflow.log_metric(f"Timepoint_R2", t_r2, step=step)
+def log_artifacts(*paths: str | Path, artifact_path: str | None = None) -> None:
+    """Log files and/or whole directories as run artifacts."""
+    for path in map(Path, paths):
+        if path.is_dir():
+            mlflow.log_artifacts(str(path), artifact_path=artifact_path or path.name)
+        else:
+            mlflow.log_artifact(str(path), artifact_path=artifact_path)

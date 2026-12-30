@@ -1,0 +1,39 @@
+# Training configuration for `python -m src.training_script --config configs/train.yaml`.
+# Any key left out falls back to the defaults in src/training_script.py (taken from src/const.py).
+
+data:
+  # Chronological split: half-open [start, end) dates, the same for every cluster.
+  # Periods must not overlap. Defaults (src/const.py): train 2017-2021, val 2022, test 2023.
+  # After changing train_period, refit the scalers: python -m src.scaler --config configs/train.yaml
+  train_period: ["2017-01-01", "2024-01-01"]
+  val_period: ["2024-01-01", "2025-01-01"]
+  test_period: ["2025-01-01", "2026-01-01"]   # held out: never read by training or tuning
+  exclude_clusters: null       # e.g. [3, 17]
+  reduce_dataset_ratio: 0.2    # fraction of sliding windows used per cluster
+  batch_size: 256
+  num_workers: 0               # DataLoader worker processes (>0 needs `if __name__ == "__main__"` on Windows)
+
+model:
+  hidden_size: 128
+  num_layers: 2
+  dropout: 0.0
+  use_cluster_embedding: true
+
+training:
+  learning_rate: 0.0001
+  num_epochs: 5
+  patience: 5
+  resume_from: null            # path to a checkpoint .pth to continue training
+  seed: null                   # int -> reproducible weight init and batch order
+
+tuning:
+  study_name: LSTM Hyperparameter Tuning   # resuming checks data/patience/num_epochs/seed against the stored config
+  search_space: configs/search_space.yaml   # what Optuna tunes (relative to the project root)
+  seed: 42                     # sampler seed; trial n trains with seed 42 + n
+  n_trials: 3
+  timeout: 43200                # seconds
+  num_epochs: 30
+  pruner_startup_trials: 2    # trials that always finish before MedianPruner starts pruning
+  pruner_warmup_epochs: 3     # epochs per trial before it can be pruned
+  show_progress: true         # per-batch progress bars inside each epoch
+  max_retry: 2                 # re-runs of a trial whose process died (lost heartbeat)

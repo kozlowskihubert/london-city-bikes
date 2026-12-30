@@ -1,0 +1,37 @@
+# Optuna search space for `python -m src.training_script --tune`.
+# Selected via `tuning.search_space` in configs/train.yaml or `--search-space <path>`.
+#
+# Each key is a config parameter tuned per trial; every other value comes from the training config.
+# Tunable: data.batch_size, model.* (hidden_size, num_layers, dropout, use_cluster_embedding),
+#          training.learning_rate, training.patience
+#
+# Types:
+#   categorical: choices: [...]
+#   int:         low, high (inclusive), optional step, log
+#   float:       low, high, optional step OR log
+# Write floats with a dot (1.0e-6, not 1e-6): PyYAML reads `1e-6` as a string.
+
+batch_size:
+  type: categorical
+  choices: [64, 128, 256, 512, 1024]
+
+hidden_size:
+  type: categorical
+  choices: [64, 128, 256, 512]
+
+num_layers:
+  type: int
+  low: 1
+  high: 2
+
+dropout:
+  type: float
+  low: 0.0
+  high: 0.5
+  step: 0.1
+
+learning_rate:
+  type: float
+  low: 1.0e-6
+  high: 1.0e-3
+  log: true

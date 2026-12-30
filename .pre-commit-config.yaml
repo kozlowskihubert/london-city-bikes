@@ -1,0 +1,18 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-added-large-files
+        args: ["--maxkb=3000"]
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.5  # keep equal to the ruff version in uv.lock, so the hook and `uv run ruff` agree
+    hooks:
+      - id: ruff-check
+        args: ["--fix"]
+  - repo: https://github.com/astral-sh/uv-pre-commit
+    rev: 0.13.8  # uv version
+    hooks:
+      - id: uv-lock  # fails the commit if uv.lock is out of date with pyproject.toml

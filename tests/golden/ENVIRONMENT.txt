@@ -1,0 +1,5 @@
+python 3.9.21 (Windows-10-10.0.26200-SP0)
+torch 2.6.0+cu126
+numpy 1.26.4
+polars 1.36.1
+scikit-learn 1.6.1
